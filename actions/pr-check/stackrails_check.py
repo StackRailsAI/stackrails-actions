@@ -192,6 +192,8 @@ class Context:
     pr_title: str | None = None
     author: str | None = None
     head_ref: str | None = None  # the PR's source branch: StackRails links work recorded on it to this PR
+    target_branch: str | None = None  # the branch the PR merges into
+    draft: bool | None = None  # None: the host does not say
     fork: bool = False
     report_sha: str | None = None  # the commit the host's check / report is attached to
     scm_repository_id: str | None = None  # the host's immutable id: survives a rename or transfer
@@ -224,6 +226,8 @@ def github_context(event_name: str, event: dict, env: dict) -> Context:
         author=(pr.get("user") or {}).get("login"),
         head=(pr.get("head") or {}).get("sha"),
         head_ref=(pr.get("head") or {}).get("ref"),
+        target_branch=(pr.get("base") or {}).get("ref"),
+        draft=pr["draft"] if isinstance(pr.get("draft"), bool) else None,
         fork=head_repo.get("full_name") != repo.get("full_name"),
         scm_repository_id=external_id,
     )
@@ -279,6 +283,8 @@ def gitlab_context(env: dict) -> Context:
         pr_title=env.get("CI_MERGE_REQUEST_TITLE"),
         author=env.get("GITLAB_USER_LOGIN"),
         head_ref=env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"),
+        target_branch=target or None,
+        draft={"true": True, "false": False}.get(str(env.get("CI_MERGE_REQUEST_DRAFT", "")).lower()),
         fork=bool(source_project) and source_project != env.get("CI_MERGE_REQUEST_PROJECT_ID"),
         scm_repository_id=env.get("CI_MERGE_REQUEST_PROJECT_ID") or env.get("CI_PROJECT_ID") or None,
     )
@@ -301,6 +307,7 @@ def gitlab_merged_context(env: dict, merge_requests: list[dict]) -> Context:
         pr_title=mr.get("title"),
         author=(mr.get("author") or {}).get("username"),
         head_ref=mr.get("source_branch"),
+        target_branch=mr.get("target_branch"),
         scm_repository_id=env.get("CI_PROJECT_ID") or None,
     )
 
@@ -330,6 +337,7 @@ def bitbucket_context(env: dict) -> Context:
         pr_url=f"{origin}/pull-requests/{pr_id}" if origin else None,
         # On a pull-request pipeline BITBUCKET_BRANCH is the source branch.
         head_ref=env.get("BITBUCKET_BRANCH"),
+        target_branch=dest or None,
         report_sha=head,
         scm_repository_id=external_id,
     )
@@ -343,6 +351,7 @@ class Http:
     status: int
     body: dict
     retry_after: float | None = None
+    text: str = ""  # the start of the raw body, for a reply that is not JSON
 
 
 def _request(
@@ -360,10 +369,16 @@ def _request(
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return Http(resp.status, _json(resp.read()))
+            raw = resp.read()
+            return Http(resp.status, _json(raw), text=_head(raw))
     except urllib.error.HTTPError as err:
         retry = err.headers.get("Retry-After") if err.headers else None
-        return Http(err.code, _json(err.read()), float(retry) if retry and retry.isdigit() else None)
+        raw = err.read()
+        return Http(err.code, _json(raw), float(retry) if retry and retry.isdigit() else None, _head(raw))
+
+
+def _head(raw: bytes, limit: int = 300) -> str:
+    return (raw or b"")[: limit * 4].decode("utf-8", "replace")[:limit]
 
 
 def _json(raw: bytes) -> dict:
@@ -372,6 +387,27 @@ def _json(raw: bytes) -> dict:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {"data": value}
+
+
+REFUSAL_HINTS = {
+    400: "the request did not match what StackRails accepts; update the pinned script",
+    401: "the service key was refused: check it is an active sr_live_ key",
+    403: "the service key may not check this repository, or the organization is not ready",
+    404: "check --url and that the repository is registered in StackRails",
+}
+
+
+def refusal(resp: Http, key: str, fallback: str = "") -> str:
+    """The portal's own `error` and `code` for a non-2xx reply, then a hint; the key is never echoed."""
+    error, code = clean(resp.body.get("error"))[:500], clean(resp.body.get("code"))[:80]
+    if not error and not resp.body and resp.text.strip():
+        error = f"non-JSON reply: {clean(resp.text)[:200]}"
+    text = f"HTTP {resp.status}: {error or fallback or 'no reason given'}"
+    if code:
+        text += f" (code {code})"
+    if resp.status in REFUSAL_HINTS:
+        text += f". Hint: {REFUSAL_HINTS[resp.status]}"
+    return text.replace(key, "[service key]") if key else text
 
 
 def check_event(
@@ -390,8 +426,7 @@ def check_event(
         if resp is not None:
             error = str(resp.body.get("error") or "")
             if resp.status in (400, 401, 403, 404):
-                why = {401: "the service key was refused", 403: "the service key may not check this repository"}
-                raise ConfigError(f"HTTP {resp.status}: {error or why.get(resp.status, 'bad request')}")
+                raise ConfigError(refusal(resp, key))
             if resp.status == 200:
                 status = resp.body.get("status")
                 if status == "complete":
@@ -406,7 +441,7 @@ def check_event(
                 request, errors = {"job_id": job_id, "wait_seconds": MAX_WAIT_SECONDS}, 0
                 reason = None
             else:
-                reason = f"HTTP {resp.status}: {error or 'StackRails is unavailable'}"
+                reason = refusal(resp, key, "StackRails is unavailable")
         # 429 waits out the deadline; three 5xx / network errors in a row give up early.
         if reason and (resp is None or resp.status != 429):
             errors += 1
@@ -750,6 +785,11 @@ def build_body(ctx: Context, changes: list[dict] | None) -> dict:
     # A fork's branch names another repository's branch, so it links nothing here.
     if ctx.kind in PR_KINDS and ctx.head_ref and not ctx.fork:
         body["head_ref"] = ctx.head_ref
+    if ctx.kind in PR_KINDS:
+        branches = {"target_branch": ctx.target_branch, "source_branch": ctx.head_ref}
+        body.update({k: v for k, v in branches.items() if v})
+        if ctx.draft is not None:
+            body["draft"] = ctx.draft
     if ctx.kind == "pr_merged" and ctx.merge_commit_sha:
         body["merge_commit_sha"] = ctx.merge_commit_sha
     for key in ("pr_url", "pr_title", "author"):
@@ -836,7 +876,7 @@ def host_context(args: argparse.Namespace, env: dict) -> Context:
     else:
         ctx = Context()
     keys = ("kind", "repository", "base", "head", "head_ref", "pr_number", "merge_commit_sha", "pr_url", "pr_title")
-    keys = (*keys, "author")
+    keys = (*keys, "author", "target_branch", "draft")
     for key in (*keys, "scm_repository_id"):
         if getattr(args, key) is not None:
             setattr(ctx, key, getattr(args, key))
@@ -852,6 +892,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--base", help="base ref or sha; the merge base with --head is computed")
     p.add_argument("--head")
     p.add_argument("--head-ref", help="the PR's source branch")
+    p.add_argument("--target-branch", help="the branch the PR merges into")
+    p.add_argument("--draft", action=argparse.BooleanOptionalAction, default=None, help="the PR is a draft")
     p.add_argument("--pr-number", type=int)
     p.add_argument("--merge-commit-sha")
     p.add_argument("--pr-url")

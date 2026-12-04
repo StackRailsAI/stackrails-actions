@@ -12,11 +12,14 @@ Every host runs the same standard-library script, [`actions/pr-check/stackrails_
    sent. Binary files and files over 400,000 characters are left out and named as not covered. Over 200 files, nothing
    is sent and the check finishes neutral ("too many files").
    A PR event also names its source branch (`head_ref`, never a fork's), so StackRails can link work recorded on
-   that branch to the PR.
+   that branch to the PR, and, when the host says, `target_branch`, `source_branch` and `draft` (GitHub's event,
+   GitLab's `CI_MERGE_REQUEST_*` variables, Bitbucket's branch variables; Bitbucket has no draft flag). A draft's
+   blocking verdict finishes neutral. A field the host does not give is left out.
 2. polls the job every 5 s for up to 10 minutes (`--timeout`);
 3. writes a markdown summary (blocking findings first) to the job log and the host's report surface;
 4. exits 1 only on a `failure` verdict (a block-severity finding the change introduces) or a misconfiguration
-   (HTTP 400/401/403/404: a bad key, a repository the key may not check, a wrong URL). A run a newer push superseded
+   (HTTP 400/401/403/404: a bad key, a repository the key may not check, a wrong URL). The job log, the summary and
+   the check run show StackRails' own `code` and message, then a hint; never the key. A run a newer push superseded
    finishes neutral ("superseded by a newer run"): the newer run owns the verdict, and the PR comment is left alone.
    With fail-open on (the default), StackRails down, slow, rate limited or unreachable finishes **neutral** with a
    message and does not block.
@@ -24,9 +27,10 @@ Every host runs the same standard-library script, [`actions/pr-check/stackrails_
 Create a service key in the StackRails portal with access to the repositories, and store it only as a CI secret. The script reads it from `STACKRAILS_SERVICE_KEY` and never prints it.
 
 **Pinning.** Everything here is published to the public [`StackRailsAI/stackrails-actions`](https://github.com/StackRailsAI/stackrails-actions)
-repository with each StackRails release. Pin the action, template or script to a release tag there or a commit sha, never a branch. For the
-downloaded script you can also set `STACKRAILS_CHECK_SHA256` to its sha256 (`sha256sum stackrails_check.py` on the
-pinned ref), or vendor the file into your repository or an internal mirror and point the URL there.
+repository with each StackRails release. Pin the action, template or script to a release tag there or a commit sha, never a branch. Each
+final release there is a GitHub Release whose notes and `stackrails_check.py.sha256` asset give the script's sha256:
+set it as `STACKRAILS_CHECK_SHA256` to verify the download, or vendor the file into your repository or an internal
+mirror and point the URL there. The templates at a tag fetch the script from that same tag by default.
 
 ## GitHub (`actions/pr-check`)
 
@@ -86,7 +90,7 @@ include:
 
 variables:
   STACKRAILS_URL: https://app.stackrails.ai
-  STACKRAILS_CHECK_REF: <the same release tag>
+  STACKRAILS_CHECK_REF: <the same release tag>                         # the default at that tag
   STACKRAILS_CHECK_SHA256: <sha256 of stackrails_check.py at that tag>   # optional
 ```
 
@@ -150,4 +154,5 @@ python3 stackrails_check.py --url https://app.stackrails.ai --kind pr_updated --
 
 After a push to the default branch, send `--kind default_branch_push --repository <clone url> --head <sha>` (plus `--scm-repository-id <host id>` when you have it).
 `--result-file` writes `{state, title, exit_code, job_id, report_id, blocking, introduced_total}`; `--codequality-file`
-writes a GitLab Code Quality report; `--no-fail-open` blocks when StackRails cannot answer.
+writes a GitLab Code Quality report; `--no-fail-open` blocks when StackRails cannot answer. For a PR, add
+`--head-ref <source branch> --target-branch <target branch>` and `--draft` / `--no-draft` when you know them.
