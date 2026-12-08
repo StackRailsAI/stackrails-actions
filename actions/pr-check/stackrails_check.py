@@ -194,6 +194,7 @@ class Context:
     head_ref: str | None = None  # the PR's source branch: StackRails links work recorded on it to this PR
     target_branch: str | None = None  # the branch the PR merges into
     draft: bool | None = None  # None: the host does not say
+    branch: str | None = None  # a push's branch: StackRails refreshes only the branch it reads (124hhvu8kx9)
     fork: bool = False
     report_sha: str | None = None  # the commit the host's check / report is attached to
     scm_repository_id: str | None = None  # the host's immutable id: survives a rename or transfer
@@ -209,7 +210,7 @@ def github_context(event_name: str, event: dict, env: dict) -> Context:
     repository = f"{server}/{repo.get('full_name') or env.get('GITHUB_REPOSITORY', '')}"
     external_id = str(repo.get("id") or env.get("GITHUB_REPOSITORY_ID") or "") or None
     if event_name == "push":
-        return github_push_context(event, repository, external_id)
+        return github_push_context(event, repository, external_id, env.get("STACKRAILS_PUSH_BRANCH") or None)
     if event_name == "merge_group":
         group = event.get("merge_group") or {}
         head = group.get("head_sha")
@@ -245,16 +246,23 @@ def github_context(event_name: str, event: dict, env: dict) -> Context:
     return ctx
 
 
-def github_push_context(event: dict, repository: str, external_id: str | None) -> Context:
-    """A push to the default branch (a direct push, a merged PR or a merge queue landing) is ``default_branch_push``."""
+def github_push_context(
+    event: dict, repository: str, external_id: str | None, read_branch: str | None = None
+) -> Context:
+    """A push to the branch StackRails reads (direct, a merged PR or a merge queue landing) is ``default_branch_push``.
+
+    That branch is the repository's default unless ``read_branch`` (the action's ``push-branch``) names another.
+    """
     repo = event.get("repository") or {}
-    ref, default = str(event.get("ref") or ""), repo.get("default_branch")
-    if not default or ref != f"refs/heads/{default}":
-        return Context(skip=f"{ref or 'this push'} is not the default branch: only its updates are sent")
+    ref, branch = str(event.get("ref") or ""), read_branch or repo.get("default_branch")
+    if not branch or ref != f"refs/heads/{branch}":
+        return Context(skip=f"{ref or 'this push'} is not {branch or 'the default branch'}: only its updates are sent")
     head = event.get("after")
     if event.get("deleted") or not head or head == ZERO_SHA:
         return Context(skip="the push deleted the branch: nothing to send")
-    return Context(kind="default_branch_push", repository=repository, head=head, scm_repository_id=external_id)
+    return Context(
+        kind="default_branch_push", repository=repository, head=head, scm_repository_id=external_id, branch=branch
+    )
 
 
 def gitlab_context(env: dict) -> Context:
@@ -265,6 +273,7 @@ def gitlab_context(env: dict) -> Context:
             repository=env.get("CI_PROJECT_URL"),
             head=env.get("CI_COMMIT_SHA"),
             scm_repository_id=env.get("CI_PROJECT_ID") or None,
+            branch=branch,
         )
     if source != "merge_request_event":
         return Context(skip="not a merge request pipeline or a default-branch push: nothing to send")
@@ -323,6 +332,7 @@ def bitbucket_context(env: dict) -> Context:
             repository=origin,
             head=env.get("BITBUCKET_COMMIT"),
             scm_repository_id=external_id,
+            branch=env.get("BITBUCKET_BRANCH"),
         )
     if not pr_id:
         return Context(skip="not a pull-request or branch pipeline: nothing to send")
@@ -792,6 +802,8 @@ def build_body(ctx: Context, changes: list[dict] | None) -> dict:
             body["draft"] = ctx.draft
     if ctx.kind == "pr_merged" and ctx.merge_commit_sha:
         body["merge_commit_sha"] = ctx.merge_commit_sha
+    if ctx.kind == "default_branch_push" and ctx.branch:
+        body["branch"] = ctx.branch
     for key in ("pr_url", "pr_title", "author"):
         if getattr(ctx, key) and ctx.kind not in ADVISORY:
             body[key] = getattr(ctx, key)

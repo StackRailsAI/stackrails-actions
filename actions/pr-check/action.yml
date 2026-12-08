@@ -2,8 +2,8 @@ name: StackRails governance
 description: >
   Send this pull request's diff to StackRails with a service key, wait for the governance verdict, and post it here as
   the `StackRails governance` check run and one PR comment, with this workflow's own token. StackRails holds no
-  permission on the repository and posts nothing; a blocking verdict fails this step. On a push to the default branch it
-  sends the new head commit so StackRails refreshes its graph.
+  permission on the repository and posts nothing; a blocking verdict fails this step. On a push to the default branch (or
+  to `push-branch`) it sends the new head commit so StackRails refreshes its graph.
 author: StackRails
 
 inputs:
@@ -29,6 +29,12 @@ inputs:
     description: "Token that posts the check run and the comment (`checks: write`, `pull-requests: write`)."
     required: false
     default: ${{ github.token }}
+  push-branch:
+    description: >
+      The branch whose pushes refresh StackRails, when it is not the repository's default branch: set it to the branch
+      the repository is read on in StackRails (its Branch setting). Pushes to other branches send nothing.
+    required: false
+    default: ""
 
 outputs:
   state:
@@ -69,6 +75,7 @@ runs:
         FAIL_OPEN: ${{ inputs.fail-open }}
         TIMEOUT: ${{ inputs.timeout }}
         REPOSITORY: ${{ inputs.repository }}
+        STACKRAILS_PUSH_BRANCH: ${{ inputs.push-branch }}
       run: |
         set -uo pipefail
         [[ "$FAIL_OPEN" == true || "$FAIL_OPEN" == false ]] || { echo "::error::fail-open must be true or false"; exit 1; }

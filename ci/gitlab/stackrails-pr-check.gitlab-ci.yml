@@ -2,7 +2,7 @@
 
 variables:
   STACKRAILS_URL: https://app.stackrails.ai
-  STACKRAILS_CHECK_REF: v0.6.0rc3
+  STACKRAILS_CHECK_REF: v0.6.0rc4
   STACKRAILS_CHECK_SCRIPT_URL: https://raw.githubusercontent.com/StackRailsAI/stackrails-actions/${STACKRAILS_CHECK_REF}/actions/pr-check/stackrails_check.py
   STACKRAILS_CHECK_SHA256: ""
   STACKRAILS_FAIL_OPEN: "true"

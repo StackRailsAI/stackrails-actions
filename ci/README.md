@@ -71,6 +71,8 @@ jobs:
 - **closed** sends `pr_merged` (merged, with the merge commit) or `pr_closed`. No check run, no comment.
 - **push** to the default branch sends `default_branch_push` with the new head commit, so StackRails rebuilds the graph after
   every merge, direct push or merge-queue landing. A push to any other branch is skipped. No check run, no comment.
+  When StackRails reads the repository on another branch (its Branch setting, for example `staging`), set the action's
+  `push-branch: staging` and add that branch to `push: branches:`; StackRails ignores a push to a branch it does not read.
 - **merge_group** checks the merge-group commit against its base as an advisory `pre_merge` (never recorded) and answers
   `StackRails governance` on the merge-group head, so a required check resolves in the merge queue.
 - **Required check.** In branch protection or a ruleset, require **`StackRails governance`**. Neutral counts as passing.
