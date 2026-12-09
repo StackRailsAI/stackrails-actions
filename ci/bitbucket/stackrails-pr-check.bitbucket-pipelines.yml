@@ -10,7 +10,7 @@ definitions:
           depth: full
         script:
           - export STACKRAILS_URL="${STACKRAILS_URL:-https://app.stackrails.ai}"
-          - export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc5}"
+          - export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc6}"
           - curl -fsSL --retry 3 -o /tmp/stackrails_check.py "https://raw.githubusercontent.com/StackRailsAI/stackrails-actions/${STACKRAILS_CHECK_REF}/actions/pr-check/stackrails_check.py"
           - if [ -n "${STACKRAILS_CHECK_SHA256:-}" ]; then echo "$STACKRAILS_CHECK_SHA256  /tmp/stackrails_check.py" | sha256sum -c -; fi
           - git fetch --no-tags --quiet origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
@@ -23,7 +23,7 @@ definitions:
         image: python:3.13
         script:
           - export STACKRAILS_URL="${STACKRAILS_URL:-https://app.stackrails.ai}"
-          - export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc5}"
+          - export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc6}"
           - curl -fsSL --retry 3 -o /tmp/stackrails_check.py "https://raw.githubusercontent.com/StackRailsAI/stackrails-actions/${STACKRAILS_CHECK_REF}/actions/pr-check/stackrails_check.py"
           - if [ -n "${STACKRAILS_CHECK_SHA256:-}" ]; then echo "$STACKRAILS_CHECK_SHA256  /tmp/stackrails_check.py" | sha256sum -c -; fi
           - if [ "${STACKRAILS_FAIL_OPEN:-true}" = "false" ]; then FAIL_OPEN_FLAG=--no-fail-open; else FAIL_OPEN_FLAG=--fail-open; fi
