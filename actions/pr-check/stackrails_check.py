@@ -469,6 +469,40 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]#!|~>])")
 
 
+def repository_name(repository: str) -> str:
+    """The repository as StackRails knows it: the last part of its URL, without `.git`."""
+    return re.sub(r"\.git$", "", repository.strip().rstrip("/").rsplit("/", 1)[-1])
+
+
+def change_evidence(url: str, key: str, ctx: Context, timeout: float = 20) -> str:
+    """One markdown line saying whether StackRails was used to build this pull request's head commit, or "".
+
+    Report only: it asks `/api/cli/change-evidence` once and never fails, delays or changes the verdict. A reply that
+    is missing, late or not what was expected leaves the line out rather than guessing.
+    """
+    if ctx.kind != "pr_updated" or not (key and ctx.repository and ctx.head_ref and ctx.head and SHA.fullmatch(ctx.head)):
+        return ""
+    try:
+        resp = _request(
+            "POST",
+            url.rstrip("/") + "/api/cli/change-evidence",
+            {"repository": repository_name(ctx.repository), "branch": ctx.head_ref, "commit_sha": ctx.head.lower()},
+            {"Authorization": f"Bearer {key}"},
+            timeout=timeout,
+        )
+    except (urllib.error.URLError, OSError, ValueError):
+        return ""
+    reply = resp.body
+    if resp.status != 200 or not isinstance(reply.get("passed"), bool):
+        return ""
+    short = ctx.head[:7]
+    if reply["passed"]:
+        return f"**StackRails was used for this change.** A spec was saved for `{clean(ctx.head_ref).replace(chr(96), '')}` and a finishing check ran on commit `{short}`."
+    gaps = [f"- {md(g)}" for g in (reply.get("gaps") if isinstance(reply.get("gaps"), list) else [])[:5] if isinstance(g, str)]
+    head = f"**StackRails was not used for commit `{short}`.** This is a note only; it does not block the merge."
+    return "\n".join([head, *gaps])
+
+
 def clean(value: object) -> str:
     """Reply text as one plain line: no control characters, so it cannot steer a log or terminal."""
     return _CONTROL.sub("", " ".join(str(value if value is not None else "").split()))
@@ -505,6 +539,7 @@ class Outcome:
     reply: dict = field(default_factory=dict)
     findings: list[dict] = field(default_factory=list)
     superseded: bool = False
+    evidence: str = ""  # whether StackRails was used for the change; report only, never part of the verdict
 
 
 def _is_blocking(finding: dict) -> bool:
@@ -624,6 +659,8 @@ def github_comment_body(outcome: Outcome) -> str:
     comment = outcome.reply.get("comment")
     text = comment if isinstance(comment, str) and comment.strip() else outcome.summary
     text = _CONTROL.sub("", text.replace("\r\n", "\n").replace("\t", " ")).replace(COMMENT_MARKER, "")
+    if outcome.evidence:
+        text = f"{text}\n\n{outcome.evidence}"
     return f"{COMMENT_MARKER}\n{text}"[:65000]
 
 
@@ -933,6 +970,9 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     try:
         ctx = host_context(args, env)
         outcome = evaluate(ctx, args, key)
+        outcome.evidence = change_evidence(args.url, key, ctx)
+        if outcome.evidence:
+            outcome.summary = f"{outcome.summary}\n\n{outcome.evidence}"
     except ConfigError as err:
         outcome = neutral("StackRails check is misconfigured", str(err), 1, "failure")
     # GitHub reads `::` workflow commands from stdout; reply text is data, so they are off while it prints.
