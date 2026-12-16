@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -348,6 +349,55 @@ def bitbucket_context(env: dict) -> Context:
         # On a pull-request pipeline BITBUCKET_BRANCH is the source branch.
         head_ref=env.get("BITBUCKET_BRANCH"),
         target_branch=dest or None,
+        report_sha=head,
+        scm_repository_id=external_id,
+    )
+
+
+def _azure_repository(env: dict) -> str:
+    """The repository URL without the `org@` userinfo Azure puts in it, and with a quoted path."""
+    parts = urllib.parse.urlsplit(env.get("BUILD_REPOSITORY_URI", ""))
+    if not parts.hostname:
+        return ""
+    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    path = urllib.parse.quote(urllib.parse.unquote(parts.path), safe="/")
+    return f"{parts.scheme}://{host}{path}".rstrip("/")
+
+
+def _branch(ref: str | None) -> str | None:
+    return (ref or "").removeprefix("refs/heads/") or None
+
+
+def azure_context(env: dict) -> Context:
+    if env.get("BUILD_REPOSITORY_PROVIDER", "TfsGit") != "TfsGit":
+        return Context(skip="the repository is not an Azure Repos one: only those are checked here")
+    repository = _azure_repository(env)
+    external_id = env.get("BUILD_REPOSITORY_ID") or None
+    pr_id = env.get("SYSTEM_PULLREQUEST_PULLREQUESTID")
+    if not pr_id:
+        branch = _branch(env.get("BUILD_SOURCEBRANCH"))
+        if env.get("BUILD_REASON") in ("IndividualCI", "BatchedCI") and branch:
+            return Context(
+                kind="default_branch_push",
+                repository=repository,
+                head=env.get("BUILD_SOURCEVERSION"),
+                scm_repository_id=external_id,
+                branch=branch,
+            )
+        return Context(skip="not a pull-request or branch pipeline: nothing to send")
+    target = _branch(env.get("SYSTEM_PULLREQUEST_TARGETBRANCH"))
+    # On a pull-request build BUILD_SOURCEVERSION is the merge commit; the PR's own head is the source commit.
+    head = env.get("SYSTEM_PULLREQUEST_SOURCECOMMITID") or env.get("BUILD_SOURCEVERSION")
+    return Context(
+        kind="pr_updated",
+        repository=repository,
+        base=f"origin/{target}" if target else None,
+        head=head,
+        pr_number=int(pr_id),
+        pr_url=f"{repository}/pullrequest/{pr_id}" if repository else None,
+        head_ref=_branch(env.get("SYSTEM_PULLREQUEST_SOURCEBRANCH")),
+        target_branch=target,
+        fork=str(env.get("SYSTEM_PULLREQUEST_ISFORK", "")).lower() == "true",
         report_sha=head,
         scm_repository_id=external_id,
     )
@@ -818,6 +868,31 @@ def bitbucket_report(outcome: Outcome, env: dict, proxy: str) -> None:
         _warn(f"could not reach the Bitbucket report proxy: {err}")
 
 
+def azure_safe(text: str) -> str:
+    """Reply text for an Azure log: `##vso[` and `##[` would otherwise run as pipeline commands."""
+    return text.replace("##vso[", "# #vso[").replace("##[", "# #[")
+
+
+def _azure_escape(value: object) -> str:
+    text = azure_safe(clean(value)).replace("%", "%AZP25").replace(";", "%3B").replace("]", "%5D")
+    return text.replace("\r", "%0D").replace("\n", "%0A")
+
+
+def azure_logging(outcome: Outcome) -> list[str]:
+    """Findings as Azure issue lines (shown on the run), plus a warning result for a neutral verdict."""
+    lines = []
+    for note in annotations(outcome):
+        kind = "error" if note["level"] == "failure" else "warning"
+        text = f"{note['title']}: {note['message']}" if note["title"] else note["message"]
+        lines.append(
+            f"##vso[task.logissue type={kind};sourcepath={_azure_escape(note['path'])};linenumber={note['line']}]"
+            f"{_azure_escape(text)}"
+        )
+    if outcome.state == "neutral":
+        lines.append(f"##vso[task.complete result=SucceededWithIssues;]{_azure_escape(outcome.title)}")
+    return lines
+
+
 # ── main ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -922,6 +997,8 @@ def host_context(args: argparse.Namespace, env: dict) -> Context:
         ctx = gitlab_merged_context(env, _gitlab_merge_requests(env)) if args.gitlab_merged else gitlab_context(env)
     elif args.host == "bitbucket":
         ctx = bitbucket_context(env)
+    elif args.host == "azure":
+        ctx = azure_context(env)
     else:
         ctx = Context()
     keys = ("kind", "repository", "base", "head", "head_ref", "pr_number", "merge_commit_sha", "pr_url", "pr_title")
@@ -935,7 +1012,7 @@ def host_context(args: argparse.Namespace, env: dict) -> Context:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--url", required=True, help="StackRails portal origin, e.g. https://app.stackrails.ai")
-    p.add_argument("--host", choices=("github", "gitlab", "bitbucket", "git"), default="git")
+    p.add_argument("--host", choices=("github", "gitlab", "bitbucket", "azure", "git"), default="git")
     p.add_argument("--kind", choices=KINDS)
     p.add_argument("--repository")
     p.add_argument("--base", help="base ref or sha; the merge base with --head is computed")
@@ -979,7 +1056,10 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     stop = secrets.token_hex(16) if args.host == "github" else None
     if stop:
         print(f"::stop-commands::{stop}")
-    print(outcome.summary)
+    print(azure_safe(outcome.summary) if args.host == "azure" else outcome.summary)
+    if args.host == "azure" and ctx.kind in WITH_CHANGES:
+        for line in azure_logging(outcome):
+            print(line)
     if stop:
         print(f"::{stop}::")
         if outcome.exit_code:

@@ -130,6 +130,19 @@ not credited to its pull request.
 the same script from Jenkins or Bamboo with `--kind pr_updated --repository <url> --pr-number <id> --base
 origin/<target> --head <commit>`.
 
+## Azure DevOps ([`ci/azure/stackrails-pr-check.azure-pipelines.yml`](azure/stackrails-pr-check.azure-pipelines.yml))
+
+For Azure Repos, on Azure DevOps Services or Server. Add the file to the repository as `azure-pipelines.yml`, create a
+pipeline from it, and add `STACKRAILS_SERVICE_KEY` as a **secret** pipeline variable (plus `STACKRAILS_URL`,
+`STACKRAILS_CHECK_REF`, optionally `STACKRAILS_CHECK_SHA256` and `STACKRAILS_FAIL_OPEN`). Azure Repos ignores a `pr:`
+trigger, so pull requests run through a branch policy: **Repos → Branches → your branch → Branch policies → Build
+validation → add the pipeline, Policy requirement: Required**. A blocking verdict fails the run, and a required
+Build validation then stops the merge. Findings show as run issues with their file and line; a neutral verdict ends
+the run with warnings. The `trigger:` block sends `default_branch_push` on every push to your default branch, so
+StackRails rebuilds the graph. Azure has no event for a merged or abandoned pull request, so the merge is not
+credited to its pull request. The repository must be connected in StackRails first (its id is sent, so a renamed
+repository is still found). Self-hosted agents need Python 3.10+, git and curl; the agent must reach `STACKRAILS_URL`.
+
 ## Plain git server ([`ci/git/pre-receive.sample`](git/pre-receive.sample))
 
 Install it as `hooks/pre-receive` (executable) in the bare repository (also works through Gitea's or Bitbucket Data
