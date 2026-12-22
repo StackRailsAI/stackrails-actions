@@ -16,7 +16,7 @@ steps:
   - bash: |
       set -euo pipefail
       export STACKRAILS_URL="${STACKRAILS_URL:-https://app.stackrails.ai}"
-      export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc25}"
+      export STACKRAILS_CHECK_REF="${STACKRAILS_CHECK_REF:-v0.6.0rc26}"
       curl -fsSL --retry 3 -o /tmp/stackrails_check.py "https://raw.githubusercontent.com/StackRailsAI/stackrails-actions/${STACKRAILS_CHECK_REF}/actions/pr-check/stackrails_check.py"
       if [ -n "${STACKRAILS_CHECK_SHA256:-}" ]; then echo "$STACKRAILS_CHECK_SHA256  /tmp/stackrails_check.py" | sha256sum -c -; fi
       if [ "${STACKRAILS_FAIL_OPEN:-true}" = "false" ]; then FAIL_OPEN_FLAG=--no-fail-open; else FAIL_OPEN_FLAG=--fail-open; fi
