@@ -564,10 +564,21 @@ def md(value: object) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace("@", "@​")
 
 
-def md_lines(value: object) -> list[str]:
-    """Multi-line reply text, each line inert; table rows are dropped, as the findings table below repeats them."""
+#: The one link a reply's summary may carry: a line of its own, as StackRails writes it.
+REPORT_LINK = re.compile(r"\[Full report\]\(https://[A-Za-z0-9.:-]+/[A-Za-z0-9._~/?#=&%+-]*\)")
+
+
+def md_lines(value: object, details_url: object = None) -> list[str]:
+    """Multi-line reply text, each line inert but the one link to the reply's own report; table rows are dropped, as the
+    findings table below repeats them."""
     raw = str(value if value is not None else "").splitlines()
-    return [line for line in (md(r) for r in raw if not r.lstrip().startswith("|")) if line]
+    link = f"[Full report]({clean(details_url)})"
+    lines: list[str] = []
+    for r in raw:
+        if r.lstrip().startswith("|"):
+            continue
+        lines.append(r if r == link and r not in lines and REPORT_LINK.fullmatch(r) else md(r))
+    return [line for line in lines if line]
 
 
 def describe(item: object) -> str:
@@ -622,8 +633,8 @@ def render_verdict(reply: dict, not_covered: list[tuple[str, str]]) -> Outcome:
     )
     lines = [f"### {CHECK_NAME}: {state}", "", f"**{md(title)}**", ""]
     if reply.get("summary"):
-        lines += [*md_lines(reply["summary"]), ""]
-    if reply.get("restricted"):
+        lines += [*md_lines(reply["summary"], reply.get("details_url")), ""]
+    if reply.get("restricted") and md(reply["restricted"]) not in "\n".join(lines):  # said once
         lines += [f"Finding details are withheld: {md(reply['restricted'])}", ""]
     if introduced:
         lines += [
@@ -663,7 +674,8 @@ def render_record(kind: str, reply: dict) -> Outcome:
         parts = [f"{k.replace('_', ' ')}: {reply.get(k)}" for k in keys if reply.get(k) is not None]
         title = "Default branch update sent"
     elif kind == "pr_merged":
-        parts = [f"{k.replace('_', ' ')}: {reply.get(k)}" for k in ("credited", "candidates", "skipped", "excepted")]
+        keys = ("credited", "candidates", "skipped", "excepted")
+        parts = [f"{k}: {reply.get(k)}" for k in keys if reply.get(k) is not None]
         title = "Merge credit recorded"
     else:
         parts, title = [f"closed: {reply.get('closed')}"], "Pull request marked closed"
