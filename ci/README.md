@@ -27,7 +27,7 @@ Every host runs the same standard-library script, [`actions/pr-check/stackrails_
 Create a service key in the StackRails portal with access to the repositories, and store it only as a CI secret. The script reads it from `STACKRAILS_SERVICE_KEY` and never prints it.
 
 **Pinning.** Everything here is published to the public [`StackRailsAI/stackrails-actions`](https://github.com/StackRailsAI/stackrails-actions)
-repository with each StackRails release. Pin the action, template or script to a release tag there or a commit sha, never a branch. Each
+repository when a StackRails release is published to customers. Pin the action, template or script to a release tag there or a commit sha, never a branch. Each
 final release there is a GitHub Release whose notes and `stackrails_check.py.sha256` asset give the script's sha256:
 set it as `STACKRAILS_CHECK_SHA256` to verify the download, or vendor the file into your repository or an internal
 mirror and point the URL there. The templates at a tag fetch the script from that same tag by default.
